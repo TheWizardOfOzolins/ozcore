@@ -46,8 +46,9 @@ check "python3 is installed" command -v python3
 check "bws runs" bws --version
 check "bws-sync script is executable" test -x /usr/libexec/ozcore/bws-sync
 check "bws-sync.service is installed" systemctl cat bws-sync.service
+# systemctl show needs a running systemd, which the smoke test container doesn't have; cat reads the unit file
 check "materia-update.service pulls in bws-sync.service" \
-  bash -c "systemctl show -p Wants --value materia-update.service | grep -qw bws-sync.service"
+  bash -c "systemctl cat materia-update.service | grep -qx 'Wants=bws-sync.service'"
 check "jq is installed (bws-sync needs it)" command -v jq
 
 ### Shared services and packages
