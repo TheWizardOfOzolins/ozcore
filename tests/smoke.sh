@@ -42,6 +42,14 @@ check "materia-update.timer is enabled" systemctl is-enabled materia-update.time
 # ansible/materia.yml provisions Materia, and Ansible modules need Python on the host (uCore gets it via tuned)
 check "python3 is installed" command -v python3
 
+### Bitwarden Secrets Manager sync
+check "bws runs" bws --version
+check "bws-sync script is executable" test -x /usr/libexec/ozcore/bws-sync
+check "bws-sync.service is installed" systemctl cat bws-sync.service
+check "materia-update.service pulls in bws-sync.service" \
+  bash -c "systemctl show -p Wants --value materia-update.service | grep -qw bws-sync.service"
+check "jq is installed (bws-sync needs it)" command -v jq
+
 ### Shared services and packages
 check "podman.socket is enabled" systemctl is-enabled podman.socket
 for pkg in tmux vim tree; do

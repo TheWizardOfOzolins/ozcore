@@ -15,6 +15,11 @@
 #   materia_age_base_dir     optional  Directory of age vaults in the repo, default "attributes"
 #   materia_config_extra     optional  Raw TOML appended to config.toml (e.g. a [file] or [sops] table)
 #   materia_run_now          optional  Run materia-update.service when anything changed, default true
+#   bws_access_token         optional  Bitwarden Secrets Manager machine account token; enables bws-sync.service
+#   bws_project_id           optional  Only sync this BWS project, default every secret the token can read
+#   bws_server_url           optional  Self-hosted or EU server, e.g. https://vault.bitwarden.eu
+#   bws_sync_restart         optional  Restart quadlet services whose secrets changed, default true
+#   bws_sync_prune           optional  Remove Podman secrets bws-sync created that are gone from BWS, default false
 
 - name: Set up Materia
   hosts: ozcore
@@ -123,6 +128,56 @@
         group: root
         mode: "0600"
       notify: Run Materia
+
+    # bws-sync.service runs before every Materia run and turns BWS secrets into Podman secrets
+    - name: Set up bws-sync
+      when: bws_access_token is defined
+      block:
+        - name: Check the host has bws
+          ansible.builtin.stat:
+            path: /usr/bin/bws
+          register: _bws_bin
+
+        - name: Fail if bws is missing
+          ansible.builtin.fail:
+            msg: /usr/bin/bws not found. Update the host to a newer ozcore image (bootc upgrade, then reboot).
+          when: not _bws_bin.stat.exists
+
+        - name: Create /etc/bws-sync
+          ansible.builtin.file:
+            path: /etc/bws-sync
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Write BWS access token
+          ansible.builtin.copy:
+            content: "{{ bws_access_token | trim }}\n"
+            dest: /etc/bws-sync/token
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+          notify: Run Materia
+
+        - name: Write bws-sync.env
+          ansible.builtin.copy:
+            content: |
+              # Managed by Ansible (ansible/materia.yml in ozcore); local edits will be overwritten
+              {% if bws_project_id is defined %}
+              BWS_PROJECT_ID={{ bws_project_id }}
+              {% endif %}
+              {% if bws_server_url is defined %}
+              BWS_SERVER_URL={{ bws_server_url }}
+              {% endif %}
+              BWS_SYNC_RESTART={{ bws_sync_restart | default(true) | bool | lower }}
+              BWS_SYNC_PRUNE={{ bws_sync_prune | default(false) | bool | lower }}
+            dest: /etc/bws-sync/bws-sync.env
+            owner: root
+            group: root
+            mode: "0600"
+          notify: Run Materia
 
   handlers:
     - name: Run Materia

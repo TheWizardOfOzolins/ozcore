@@ -23,6 +23,7 @@ On top of the base image:
 | iSCSI (hci only) | `iscsid` and `target` enabled at boot |
 | Podman | `podman.socket` enabled |
 | Materia | `/usr/bin/materia` and its man pages, plus `materia-update.timer` (runs every 5 min). See [Materia setup](#materia-setup) |
+| Bitwarden Secrets Manager | `/usr/bin/bws` and `bws-sync.service`, which turns BWS secrets into Podman secrets before each Materia run. See [Secrets from Bitwarden](#secrets-from-bitwarden-secrets-manager) |
 | Signature policy | The host only accepts updates to this image that are signed with [`cosign.pub`](cosign.pub) |
 | Quieter login | `coreos-container-signing-migration-motd.service` disabled |
 
@@ -106,6 +107,11 @@ ansible-playbook -i inventory.yml materia.yml --ask-vault-pass
 | `materia_age_base_dir` | `attributes` | Directory of age vaults in the repo |
 | `materia_config_extra` | unset | Raw TOML appended to `config.toml`, e.g. a `[file]` or `[sops]` table |
 | `materia_run_now` | `true` | Run `materia-update.service` after a change instead of waiting for the timer |
+| `bws_access_token` | unset | BWS machine account token. When set, `/etc/bws-sync/` is written and secrets sync before each Materia run |
+| `bws_project_id` | every secret the token can read | Only sync this BWS project |
+| `bws_server_url` | Bitwarden US cloud | `https://vault.bitwarden.eu` or a self-hosted server |
+| `bws_sync_restart` | `true` | Restart quadlet services whose secrets changed |
+| `bws_sync_prune` | `false` | Remove Podman secrets that bws-sync created and that are gone from BWS |
 
 The playbook leaves an existing `key.txt` alone when `materia_age_key` isn't set. Hosts on an image from before `key.txt` became optional still skip the service without it, so the playbook stops with a message telling you to update the image first (or to set `materia_age_key`).
 
@@ -121,24 +127,54 @@ sudo systemctl start materia-update.service     # run once now instead of waitin
 journalctl -u materia-update.service
 ```
 
+## Secrets from Bitwarden Secrets Manager
+
+Materia deploys the quadlets; [Bitwarden Secrets Manager](https://bitwarden.com/products/secrets-manager/) (BWS) holds the secret values. `bws-sync.service` runs before every `materia-update.service` (so every 5 minutes) and copies each BWS secret into a rootful Podman secret named after its key. The Materia repo only ever contains secret *names*:
+
+```ini
+# components/myapp/myapp.container in the Materia repo
+[Container]
+Secret=db_password,type=env,target=DB_PASSWORD
+Secret=tls_key,target=/run/secrets/tls.key
+```
+
+- **Which secrets:** everything the machine account can read, or one project with `BWS_PROJECT_ID`. Keys must be valid Podman secret names (letters, digits, `_`, `.`, `-`) and unique; others are skipped and the unit fails so you notice.
+- **Rotation:** a secret is only rewritten when its value changes. The quadlet services whose containers use it are then restarted (`BWS_SYNC_RESTART=false` turns this off).
+- **Ownership:** secrets bws-sync creates are labelled `ozcore.bws-sync=true`. It won't overwrite a Podman secret it didn't create (remove it once to hand it over), and with `BWS_SYNC_PRUNE=true` it deletes only its own secrets that were removed from BWS (never when BWS returns nothing).
+- **Failures:** materia-update only *wants* bws-sync, so if BWS is unreachable Materia still runs with the secrets already on the host. Check `journalctl -u bws-sync.service`.
+
+Setup: in BWS, create a machine account with read access to your project(s) and an access token. Then either set `bws_access_token` (and optionally the other `bws_*` variables) for [the playbook](#with-ansible-recommended), or by hand:
+
+```bash
+sudo install -d -m 0700 /etc/bws-sync
+sudo install -m 0600 /dev/stdin /etc/bws-sync/token <<< "$BWS_TOKEN"
+# optional: BWS_PROJECT_ID=, BWS_SERVER_URL=, BWS_SYNC_RESTART=, BWS_SYNC_PRUNE=
+sudo install -m 0600 /dev/null /etc/bws-sync/bws-sync.env
+sudo systemctl start bws-sync.service
+```
+
+Hosts without `/etc/bws-sync/token` skip the unit.
+
 ## Build
 
 - **CI:** [`build.yml`](.github/workflows/build.yml) builds both variants daily (06:30 UTC), on pushes to `main`, and on PRs, each for amd64 and arm64 on native runners. Images from `main` are pushed to GHCR as multi-arch `latest`, `latest.YYYYMMDD` and `YYYYMMDD` tags (plus per-platform `latest-amd64` / `latest-arm64`), then signed with cosign and given signed SBOMs (see [SBOMs](#sboms)). If any build fails, the multi-arch tags are left untouched for that run.
 - **Checks:** every build (PRs included) runs [`tests/smoke.sh`](tests/smoke.sh) inside the new image before anything is pushed. It checks that the signature policy still trusts the image's own name with an existing key, Materia runs at the pinned version, the expected services are enabled and the variant's packages are present. After signing, CI verifies every signature against `cosign.pub` and confirms it's stored as a legacy `.sig` tag, the format podman and bootc need. Either failure would otherwise leave hosts silently unable to update.
-- **Lint:** [`lint.yml`](.github/workflows/lint.yml) runs shellcheck on `build_files/` and `tests/`, `just --fmt --check`, actionlint, ansible-lint on `ansible/` (versions pinned in [`ansible/requirements-lint.txt`](ansible/requirements-lint.txt)), and a Syft run that validates [`.github/syft.yaml`](.github/syft.yaml) on every PR and push to `main`. It's a separate check, so a lint failure doesn't block image builds or automerges. Run shellcheck locally with `just lint`.
-- **Dependencies:** [Renovate](.github/renovate.json5) updates GitHub Actions, runner images (except `build-disk.yml`, held on 24.04 for bootc-image-builder), bootc-image-builder, the base images and the Materia version in `build_files/common/30-materia.sh`. PRs are rebased whenever `main` moves.
+- **Lint:** [`lint.yml`](.github/workflows/lint.yml) runs shellcheck on `build_files/`, `tests/` and `bws-sync`, `just --fmt --check`, actionlint, ansible-lint on `ansible/` (versions pinned in [`ansible/requirements-lint.txt`](ansible/requirements-lint.txt)), and a Syft run that validates [`.github/syft.yaml`](.github/syft.yaml) on every PR and push to `main`. It's a separate check, so a lint failure doesn't block image builds or automerges. Run shellcheck locally with `just lint`.
+- **Dependencies:** [Renovate](.github/renovate.json5) updates GitHub Actions, runner images (except `build-disk.yml`, held on 24.04 for bootc-image-builder), bootc-image-builder, the base images, the Materia version in `build_files/common/30-materia.sh` and the bws version in `build_files/common/40-bws.sh`. PRs are rebased whenever `main` moves.
   - **Base images** are pinned by digest, one per variant, in the `Containerfile`. Renovate opens a PR when `:stable` moves and automerges it once the build passes, so every base update is a revertable commit.
   - **Materia** is downloaded from its GitHub release and verified at build time: `SHA256SUMS` is checked with the maintainer's cosign key ([`build_files/keys/materia.pub`](build_files/keys/materia.pub)), then the tarball is checked against it. No per-version hashes live in the repo, so patch releases automerge; minor releases wait for review since Materia is pre-1.0. If upstream rotates its key, replace `materia.pub`.
+  - **bws** is downloaded from its GitHub release and checked against that release's `bws-sha256-checksums-<version>.txt`. Bitwarden doesn't sign them, so this guards against corrupt downloads rather than a compromised release. No hashes live in the repo; patch releases automerge, minor and major ones wait for review.
 - **Layout:**
   - `Containerfile` – pinned base images (one per variant) and build entrypoint
   - `build_files/build.sh` – orchestrator: applies the `common` layer, then the `${VARIANT}` layer
-  - `build_files/common/*.sh` – build steps for every image (signing policy, packages, Materia)
+  - `build_files/common/*.sh` – build steps for every image (signing policy, packages, Materia, bws)
   - `build_files/hci/*.sh`, `build_files/minimal/*.sh` – build steps for one image only (e.g. iSCSI on hci)
   - `system_files/common/` – files copied as-is into every image root (systemd units, configs)
   - `system_files/hci/`, `system_files/minimal/` – files copied into that image only
   - `disk_config/` – bootc-image-builder configs for disk images
   - `tests/smoke.sh` – checks run inside each freshly built image before it's published
-  - `ansible/` – playbook that provisions Materia's per-host config and keys
+  - `system_files/common/usr/libexec/ozcore/bws-sync` – the BWS → Podman secrets sync run by `bws-sync.service`
+  - `ansible/` – playbook that provisions Materia's (and bws-sync's) per-host config and keys
 
   Scripts in each layer run in name order, so prefix them with a number (`10-`, `20-`, …). To add something to every image, drop a script or file under `common/`; to add it to one image, put it under that variant's folder.
 
