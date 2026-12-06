@@ -1,0 +1,128 @@
+#!/bin/bash
+# Sync secrets from Bitwarden Secrets Manager into (rootful) Podman secrets.
+# Run by bws-sync.service, which runs before every materia-update.service.
+#
+# Each BWS secret becomes a Podman secret named after its key, so quadlets refer to it by name:
+#   Secret=db_password,type=env,target=DB_PASSWORD
+# The machine account's access decides which secrets are synced.
+#
+# Settings, from /etc/bws-sync/bws-sync.env (all optional):
+#   BWS_PROJECT_ID    Only sync this project, default every secret the machine account can read
+#   BWS_SERVER_URL    Self-hosted or EU server, e.g. https://vault.bitwarden.eu (read by bws itself)
+#   BWS_SYNC_RESTART  "false" stops restarting services whose secrets changed, default "true"
+#   BWS_SYNC_PRUNE    "true" removes Podman secrets this script created that are gone from BWS, default "false"
+# The access token is the systemd credential "token" (/etc/bws-sync/token).
+#
+# Secret values never go on a command line or to disk outside Podman's secret store.
+
+set -euo pipefail
+
+LABEL=ozcore.bws-sync
+NAME_RE='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
+token_file="${CREDENTIALS_DIRECTORY:?run this through bws-sync.service}/token"
+
+args=(secret list --output json)
+if [[ -n "${BWS_PROJECT_ID:-}" ]]; then
+  args+=("$BWS_PROJECT_ID")
+fi
+secrets_json=$(BWS_ACCESS_TOKEN=$(<"$token_file") bws "${args[@]}")
+jq -e 'type == "array"' <<<"$secrets_json" >/dev/null
+
+# Our label on an existing Podman secret: "true" if bws-sync created it, empty if someone else did
+owned() {
+  [[ "$(podman secret inspect --format "{{index .Spec.Labels \"${LABEL}\"}}" "$1")" == true ]]
+}
+
+rc=0
+created=0 updated=0 unchanged=0
+changed=()
+declare -A seen=()
+
+mapfile -t keys < <(jq -r '.[].key' <<<"$secrets_json" | sort -u)
+for key in "${keys[@]}"; do
+  if [[ ! $key =~ $NAME_RE ]]; then
+    echo "Skipping '${key}': not a valid Podman secret name (letters, digits, '_', '.', '-')" >&2
+    rc=1
+    continue
+  fi
+  seen[$key]=1
+
+  count=$(jq --arg k "$key" '[.[] | select(.key == $k)] | length' <<<"$secrets_json")
+  if ((count != 1)); then
+    echo "Skipping '${key}': ${count} secrets in BWS share this key" >&2
+    rc=1
+    continue
+  fi
+  # The trailing "x" keeps any trailing newlines in the value, which $(...) would strip
+  value=$(jq -j --arg k "$key" '.[] | select(.key == $k) | .value' <<<"$secrets_json"; printf x)
+  value=${value%x}
+
+  if podman secret exists "$key"; then
+    if ! owned "$key"; then
+      echo "Skipping '${key}': a Podman secret with this name exists and wasn't created by bws-sync." \
+        "Remove it (podman secret rm ${key}) to let bws-sync manage it." >&2
+      rc=1
+      continue
+    fi
+    # podman ends --format output with one newline
+    current=$(podman secret inspect --showsecret --format '{{.SecretData}}' "$key"; printf x)
+    current=${current%$'\n'x}
+    if [[ "$current" == "$value" ]]; then
+      unchanged=$((unchanged + 1))
+      continue
+    fi
+    action=Updated
+    updated=$((updated + 1))
+    changed+=("$key")
+  else
+    action=Created
+    created=$((created + 1))
+  fi
+
+  printf '%s' "$value" | podman secret create --replace --label "${LABEL}=true" "$key" - >/dev/null
+  echo "${action} ${key}"
+done
+unset value current
+
+if [[ "${BWS_SYNC_PRUNE:-false}" == true ]]; then
+  if ((${#seen[@]} == 0)); then
+    # Most likely a token or permission problem, not a request to delete everything
+    echo "Not pruning: BWS returned no secrets" >&2
+    rc=1
+  else
+    while read -r name; do
+      if [[ -z ${seen[$name]:-} ]] && owned "$name"; then
+        podman secret rm "$name" >/dev/null
+        echo "Removed ${name} (no longer in BWS)"
+      fi
+    done < <(podman secret ls --format '{{.Name}}')
+  fi
+fi
+
+# Running containers keep the old value until they restart, so restart the quadlet services using a changed secret
+if ((${#changed[@]} > 0)) && [[ "${BWS_SYNC_RESTART:-true}" != false ]]; then
+  mapfile -t containers < <(podman ps -q)
+  if ((${#containers[@]} > 0)); then
+    changed_json=$(printf '%s\n' "${changed[@]}" | jq -R . | jq -s .)
+    # A secret shows up in the container's create command (--secret name,... or --secret=name,...);
+    # quadlet-generated containers carry their unit in the PODMAN_SYSTEMD_UNIT label
+    mapfile -t units < <(podman container inspect "${containers[@]}" | jq -r --argjson changed "$changed_json" '
+      .[]
+      | (.Config.Labels.PODMAN_SYSTEMD_UNIT // empty) as $unit
+      | (.Config.CreateCommand // []) as $cmd
+      | [range(0; $cmd | length) as $i
+          | if $cmd[$i] == "--secret" then ($cmd[$i + 1] // "")
+            elif ($cmd[$i] | startswith("--secret=")) then $cmd[$i][9:]
+            else empty end
+          | split(",")[0]]
+      | select(any(.[]; IN($changed[])))
+      | $unit' | sort -u)
+    for unit in "${units[@]}"; do
+      echo "Restarting ${unit} (secret changed)"
+      systemctl try-restart "$unit" || rc=1
+    done
+  fi
+fi
+
+echo "bws-sync: ${created} created, ${updated} updated, ${unchanged} unchanged"
+exit "$rc"

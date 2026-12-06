@@ -2,6 +2,10 @@
 Description=Materia - GitOps for Quadlets
 Wants=network-online.target
 After=network-online.target
+# Refresh Podman secrets from Bitwarden Secrets Manager first (skipped on hosts without a bws token).
+# Wants=, not Requires=: if BWS is unreachable, Materia still runs with the secrets already on the host.
+Wants=bws-sync.service
+After=bws-sync.service
 # Config and secrets are provisioned per-host, never baked into the image
 # (see /usr/share/materia/config.toml.example or ansible/materia.yml in the ozcore repo).
 # key.txt isn't required: it's only needed when config.toml enables the [age] attributes engine

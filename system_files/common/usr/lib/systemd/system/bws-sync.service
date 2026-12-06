@@ -1,0 +1,21 @@
+[Unit]
+Description=Sync Bitwarden Secrets Manager secrets into Podman secrets
+Documentation=file:///usr/libexec/ozcore/bws-sync
+Wants=network-online.target
+After=network-online.target
+# Pulled in by materia-update.service (Wants=), so it runs on the same 5-minute timer,
+# and finishes first so quadlets Materia starts already have their secrets.
+Before=materia-update.service
+# Provisioned per host (ansible/materia.yml); hosts without a token skip this unit
+ConditionPathExists=/etc/bws-sync/token
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/bws-sync/bws-sync.env
+LoadCredential=token:/etc/bws-sync/token
+# bws keeps its config and state under $HOME
+Environment=HOME=/var/lib/bws-sync
+StateDirectory=bws-sync
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/libexec/ozcore/bws-sync

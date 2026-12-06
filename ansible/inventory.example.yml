@@ -21,6 +21,15 @@ ozcore:
     #   $ANSIBLE_VAULT;1.1;AES256
     #   ...
 
+    # Optional: sync Bitwarden Secrets Manager secrets into Podman secrets before each Materia run.
+    # Create a machine account with read access to the project(s), then vault its access token.
+    # bws_access_token: !vault |
+    #   $ANSIBLE_VAULT;1.1;AES256
+    #   ...
+    # bws_project_id: 00000000-0000-0000-0000-000000000000   # default: every secret the token can read
+    # bws_server_url: https://vault.bitwarden.eu             # only for the EU cloud or self-hosted
+    # bws_sync_prune: true                                   # remove Podman secrets that were deleted in BWS
+
     # Optional: anything else for config.toml, e.g. plain (unencrypted) attribute files
     # materia_config_extra: |
     #   [file]
