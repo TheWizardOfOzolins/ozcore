@@ -12,8 +12,8 @@ After=bws-sync.service
 ConditionPathExists=/etc/materia/config.toml
 ConditionPathExists=/etc/materia/materia_key
 ConditionPathExists=/etc/materia/known_hosts
-Environment=HOME=/root 
 
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/materia update
+Environment=HOME=/root
