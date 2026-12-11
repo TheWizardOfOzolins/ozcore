@@ -13,7 +13,7 @@ COPY --from=ghcr.io/sigstore/cosign/cosign:v3.1.6@sha256:7d08ec40d6f6fd9ced81a49
 ## One stage per variant so Renovate can pin and bump each digest independently;
 ## only the stage selected by VARIANT is pulled and built
 FROM ghcr.io/ublue-os/ucore-hci:stable@sha256:7a1e592b0ee9cdabe9807877a387f3a9f03052a4162422c12684cac2d7ae9ddc AS base-hci
-FROM ghcr.io/ublue-os/ucore-minimal:stable@sha256:75c38c61053842ab8e5e6c20049a2df95d2ba5d9eddee998e109dbebb50b1248 AS base-minimal
+FROM ghcr.io/ublue-os/ucore-minimal:stable@sha256:f5de2d17e501270723f306fc09412bf938d12542b08bf947af862f77ada09637 AS base-minimal
 
 FROM base-${VARIANT}
 ARG VARIANT
