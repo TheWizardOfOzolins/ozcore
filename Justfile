@@ -1,7 +1,7 @@
 export variant := env("VARIANT", "hci") # hci or minimal
 export image_name := env("IMAGE_NAME", "ozcore-" + variant) # mirrors the upstream ucore-<variant> it builds on
 export default_tag := env("DEFAULT_TAG", "latest")
-export bib_image := env("BIB_IMAGE", "ghcr.io/osbuild/bootc-image-builder:v91.0.0")
+export bib_image := env("BIB_IMAGE", "ghcr.io/osbuild/bootc-image-builder:v92.0.0")
 
 alias build-vm := build-qcow2
 alias rebuild-vm := rebuild-qcow2
