@@ -7,7 +7,7 @@ COPY build_files /
 COPY system_files /system_files
 COPY cosign.pub /system_files/common/etc/pki/containers/ozcore.pub
 ## cosign is only needed at build time, to verify signed upstream release artifacts
-COPY --from=ghcr.io/sigstore/cosign/cosign:v3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769 /ko-app/cosign /tools/cosign
+COPY --from=ghcr.io/sigstore/cosign/cosign:v3.1.7@sha256:14c59b6bf8c81a92558aef3628978860e0ca4997797cff8d1bb363d61266134d /ko-app/cosign /tools/cosign
 
 # Base Images
 ## One stage per variant so Renovate can pin and bump each digest independently;
