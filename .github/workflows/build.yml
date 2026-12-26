@@ -314,7 +314,7 @@ jobs:
           upload-artifact: false
           config: .github/syft.yaml
           # renovate: datasource=github-releases depName=anchore/syft
-          syft-version: v1.57.2
+          syft-version: v1.58.0
 
       - name: Report SBOM size
         run: |
