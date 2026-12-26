@@ -90,7 +90,7 @@ jobs:
         with:
           # Keep in step with build.yml's sbom job (Renovate bumps both)
           # renovate: datasource=github-releases depName=anchore/syft
-          syft-version: v1.57.2
+          syft-version: v1.58.0
 
       - name: Validate Syft config
         run: '"${{ steps.syft.outputs.cmd }}" scan dir:tests -c .github/syft.yaml -o spdx-json > /dev/null'
